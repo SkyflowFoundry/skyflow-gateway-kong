@@ -3,7 +3,7 @@
 **Runtime data control for agents and models — added to a Kong gateway you already
 run, without touching its image.**
 
-Set three environment variables, upload two Lua files from Gateway Manager, attach
+Set four environment variables, upload two Lua files from Gateway Manager, attach
 the plugin to your AI route. Sensitive values are then replaced with vault tokens
 before a prompt leaves your network, and restored on the way back, so the model
 provider only ever sees tokens.
@@ -81,7 +81,7 @@ vault (`docs/using/operations.md`).
 
 **Install it on your own Konnect gateway** — four steps, three of them in the UI:
 
-1. **Set three data-plane variables and restart.** The only step outside Gateway
+1. **Set four data-plane variables and restart.** The only step outside Gateway
    Manager, and the only one needing a restart. Apply them wherever you manage
    the container's environment — Helm values, an ECS task definition, `docker run -e`.
 
@@ -324,7 +324,10 @@ so you can see the failure the nested pattern fixes. Details:
 
 ### Install it — streamed custom plugin
 
-This is the only supported integration path. The plugin runs on a data plane
+This is the recommended path for any Konnect-managed data plane. (Self-managed
+Kong with no Konnect control plane can install the rock instead — see
+[`deployment.md`](docs/using/deployment.md#path-b--local-install-self-managed-kong-without-konnect).)
+The plugin runs on a data plane
 whose **image you never touch**. `handler.lua` and
 `schema.lua` are uploaded to the control plane and pushed to every node over the
 existing cluster connection, so installing and upgrading the plugin is an API call
@@ -332,25 +335,29 @@ existing cluster connection, so installing and upgrading the plugin is an API ca
 the only way a custom Lua plugin can run on a Dedicated Cloud Gateway, where the
 image is not yours to build.
 
-Config lives in [`deploy/streaming/`](deploy/streaming/). Three data-plane
-settings make it work, and two are non-obvious:
+Config lives in [`deploy/streaming/`](deploy/streaming/). Four data-plane
+settings make it work, and most are non-obvious:
 
 | Setting | Why |
 | --- | --- |
 | `KONG_CUSTOM_PLUGIN_STREAMING_ENABLED=on` | Defaults to **off**. Without it the control plane strips streamed plugins from the config and reports issue **P309** — and the node keeps serving its last good config, which for a privacy gateway can mean proxying with no de-identification at all. |
 | `KONG_UNTRUSTED_LUA=lax` | Streamed code runs in the untrusted-Lua sandbox, which defaults to `strict` and forbids `require()`. Measured against 3.15.0.2: `strict` **fails**, `lax` **works**, `on` works but removes the sandbox entirely. `sandbox` plus `untrusted_lua_sandbox_requires` fails despite the documentation. |
 | `KONG_PLUGINS=bundled` | Must **not** name `skyflow-ai-data-control`. Listing it makes Kong demand the code locally at boot and the node dies before the stream arrives. |
+| `KONG_VAULTS=bundled` | Needed for any `{vault://env/...}` reference in the plugin config. Without it the value arrives as nil and the log says `could not retrieve value for reference`, which reads like a missing secret rather than a missing vault backend. |
 
 Because the handler is sandboxed, globals the sandbox withholds are nil at
 runtime even though the Lua is valid — `setmetatable` cost a production outage
 this way. `make globals` scans both streamed files for that class of bug.
 
 ```bash
-# upload the plugin code once per control plane (Gateway Manager →
-# Plugins → New plugin → Create custom plugin → Streamed custom plugin,
-# or the equivalent API call):
-#   POST /v2/control-planes/{cp}/core-entities/custom-plugins
-#        { "name": ..., "schema": <schema.lua>, "handler": <handler.lua> }
+# build the stripped upload copy (the source handler is over the 102,400-byte cap)
+make bundle
+
+# upload upload/schema.lua + upload/handler.lua once per control plane (Gateway
+# Manager → Plugins → New plugin → Create custom plugin → Streamed custom plugin),
+# or POST custom-plugin.json to
+#   /v2/control-planes/{cp}/core-entities/custom-plugins
+# For later upgrades, scripts/deploy-streamed-plugin.sh does this in a safe order.
 
 cd deploy/streaming
 export DECK_KONNECT_TOKEN=kpat_... DECK_KONNECT_ADDR=https://us.api.konghq.com
@@ -359,8 +366,7 @@ deck gateway sync kong.yaml --konnect-control-plane-name <your-cp>
 
 > Streaming and the older `plugin-schemas` endpoint are **mutually exclusive**. If
 > a control plane already has a registered plugin schema from an older build,
-> remove it
-> before uploading, or the upload conflicts.
+> remove it before uploading, or the upload conflicts.
 
 Konnect config edits reach running data planes in about ten seconds with no
 restart. Plugin *code* changes need a config change alongside them to trigger the
@@ -375,8 +381,8 @@ plugin/kong/plugins/skyflow-ai-data-control/
 │                   #   client + JSONPath-lite body targeting + de-id + re-id
 └── *.rockspec      # self-managed / local installs only
 
-deploy/streaming/        # THE deployment path — there is deliberately only one
-├── Dockerfile           #   data plane carrying only the three streaming settings
+deploy/streaming/        # the recommended (Konnect) deployment path — no Dockerfile, stock image
+├── data-plane-env.md    #   the four data-plane environment variables, and why
 └── kong.yaml            #   services, routes and plugin config (deck)
 
 test/offline-harness/    # NOT a deployment option: a self-contained test fixture
@@ -386,7 +392,8 @@ test/offline-harness/    # NOT a deployment option: a self-contained test fixtur
 └── mock-llm/            #   logs what the upstream actually received
 
 scripts/
-└── bundle-streamed-plugin.sh   # strips comments to fit Konnect's 102,400-byte cap
+├── bundle-streamed-plugin.sh   # strips comments to fit Konnect's 102,400-byte cap
+└── deploy-streamed-plugin.sh   # upgrade rollout: upload schema first, then fix up instances
 
 spec/
 ├── offline/pure_algorithms_test.lua   # runs under `resty` in the Kong image (make unit-pure)

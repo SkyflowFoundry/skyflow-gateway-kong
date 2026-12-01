@@ -58,13 +58,25 @@ This keeps unit + integration tests **hermetic, deterministic, and fast**.
 
 ## 6.3 Unit tests
 
-| Spec | Module | Key cases |
+The handler is a single file (see [`architecture §2.2`](architecture.md#22-module-decomposition)),
+so "module" below means a logical section of `handler.lua`, not a separate file.
+
+**In the repo today:**
+
+| Spec | Covers | Key cases |
 | ---- | ------ | --------- |
-| `01-schema_spec.lua` | `schema.lua` | valid full config; missing `vault_configuration.vault_id`/`.vault_url`; each `credentials.method` requiring its own record; `configuration_source = config_id` requiring `config_id`; `mapping_only` + `ENTITY_ONLY` ⇒ invalid; a removed field (e.g. `profile`) ⇒ unknown-field error; referenceable+encrypted credential fields accept `{vault://…}`. |
-| `04-auth_spec.lua` | `auth.lua` | api_key path sets header; SA-JWT builds correct claims & RS256-signs; token cached & reused; refresh at `expiry−skew`; **single-flight** under concurrent misses (one mint); 401 ⇒ one forced refresh+retry. |
-| `client_spec.lua` | `client.lua` | request body matches [`skyflow-integration §3.3`](skyflow-integration.md#33-de-identify-operation); timeout/5xx/429 ⇒ `retryable`; 403 ⇒ non-retryable + clear error; non-JSON ⇒ error; deadline halts retries; keepalive reused. |
-| `05-body_spec.lua` | `body.lua` | each detected wire format extracts the right spans (incl. OpenAI array-content form, MCP `arguments.*`, Anthropic `system`); JSONPath subset (`$.a.b`, `[*]`, `[n]`, string-leaf recursion); non-string leaves skipped; replace is exact & order-independent; `text` content-type whole-body; malformed JSON ⇒ error. |
-| `mapping_spec.lua` | `mapping.lua` | put/get round-trip; entity counts; isolation (a new ctx is empty); never serializes values to a shared store. |
+| `spec/skyflow-ai-data-control/01-schema_spec.lua` | `schema.lua` | valid full config; missing `vault_configuration.vault_id`/`.vault_url`; each `credentials.method` requiring its own record; `configuration_source = config_id` requiring `config_id`; `mapping_only` + `ENTITY_ONLY` ⇒ invalid; a removed field (e.g. `profile`) ⇒ unknown-field error; referenceable+encrypted credential fields accept `{vault://…}`. |
+| `spec/offline/pure_algorithms_test.lua` (`make unit-pure`) | body / pure helpers, via `SkyflowAIDataControl._test` | each detected wire format extracts the right spans (incl. OpenAI array-content form, MCP `arguments.*`, Anthropic `system`); JSONPath subset (`$.a.b`, `[*]`, `[n]`, string-leaf recursion); non-string leaves skipped; replace is exact & order-independent; re-identification; SSE re-emission. |
+| `spec/offline/auth_methods_test.sh` (`make auth-methods`) | auth | each `credentials.method` against the mock STS / token endpoints, and the `ctx` asymmetry between methods. |
+| `spec/offline/no_undefined_globals.sh` (`make globals`) | both streamed files | no undefined globals and no globals the streamed-plugin sandbox withholds (e.g. `setmetatable`, `io`). |
+
+**Planned, not yet written:**
+
+| Spec | Covers | Key cases |
+| ---- | ------ | --------- |
+| `04-auth_spec.lua` | auth | token cached & reused per worker; re-mint before `exp`; 401 ⇒ one forced refresh+retry. |
+| `05-client_spec.lua` | client | request body matches [`skyflow-integration §3.3`](skyflow-integration.md#33-de-identify-operation); timeout/5xx/429 retried within the deadline; 403 ⇒ not retried + clear error; non-JSON ⇒ error; deadline halts retries. |
+| `06-mapping_spec.lua` | mapping | entity counts; isolation (a new request context is empty); values never written to a shared store. |
 
 ## 6.4 Integration tests (Pongo + `spec.helpers`)
 

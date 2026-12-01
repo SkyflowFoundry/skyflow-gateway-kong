@@ -6,53 +6,71 @@ validate.
 
 The plugin ships as two files — `schema.lua` and `handler.lua` — under
 [`plugin/kong/plugins/skyflow-ai-data-control/`](../../plugin/kong/plugins/skyflow-ai-data-control).
-That's all you upload or mount; there are no databases, migrations, or extra
-modules.
+There are no databases, migrations, or extra modules.
 
 ## Choose your path
 
-| You run Kong as… | Custom plugins? | Use |
-| --- | --- | --- |
-| **Self-managed / hybrid data plane** (you run the Kong container) | ✅ | Path A — mount the two files on your data plane |
-| **Konnect Dedicated Cloud Gateways** (Konnect runs the data plane) | ✅ | Path B — upload the two files to the control plane |
-| **Konnect Serverless** (free shared gateway) | ❌ not supported | Not available — use Path A for a free option |
+| You run Kong as… | Use |
+| --- | --- |
+| **Any Konnect-managed data plane** — hybrid (you run the container) or Dedicated Cloud Gateway (Konnect runs it) | **Path A — streamed custom plugin.** Recommended. No image change. |
+| **Self-managed Kong with no Konnect control plane** (OSS / Enterprise, db-less or DB-backed) | **Path B — local install** (rock or mounted files) |
+| **Konnect Serverless** (free shared gateway) | Not supported — Serverless does not run custom plugins. Use a hybrid data plane for a free option. |
 
-## Path A — Self-managed / hybrid data plane (free)
+Do not mix the two paths on one data plane. A node that lists
+`skyflow-ai-data-control` in `KONG_PLUGINS` expects the code locally and will not
+wait for the stream; a control plane that already has a schema registered through
+the older `plugin-schemas` endpoint conflicts with a streamed upload of the same
+name.
 
-Run a Kong data plane you control (standalone, or attached to a Konnect control
-plane so you manage it from the Konnect UI). The plugin runs because the data
-plane is yours.
+## Path A — Streamed custom plugin (Konnect)
 
-- **Full step-by-step** (create a hybrid control plane, get the data-plane cert,
-  start the container, upload the schema, sync config, demo):
-  [`deploy/streaming/`](../../deploy/streaming).
-- **Try it offline first**, no Konnect account or keys needed:
-  [`test/offline-harness/`](../../test/offline-harness) brings up Kong + a mock
-  Skyflow + a mock LLM and runs the full de-id → `ai-proxy` → re-id round-trip.
+The plugin is uploaded to the control plane and streamed to every data plane over
+the existing cluster connection. The data-plane image stays stock.
 
-In short: mount the two files into the data plane and add them to `KONG_PLUGINS`:
+1. **Set four data-plane variables and restart** —
+   `KONG_CUSTOM_PLUGIN_STREAMING_ENABLED=on`, `KONG_UNTRUSTED_LUA=lax`,
+   `KONG_PLUGINS=bundled`, `KONG_VAULTS=bundled`. Why each one is needed:
+   [`deploy/streaming/data-plane-env.md`](../../deploy/streaming/data-plane-env.md).
+2. **Build the upload payload** with `make bundle`. Konnect caps the handler at
+   102,400 bytes and the source handler is over it; the bundle strips comments
+   and re-runs the offline suite against the stripped copy. It writes
+   `upload/handler.lua` + `upload/schema.lua` (for the UI) and
+   `custom-plugin.json` (for the API).
+3. **Upload** — Gateway Manager → Plugins → *New plugin* → *Create custom plugin*
+   → **Streamed custom plugin**, named exactly `skyflow-ai-data-control`, with the
+   files from `upload/` (schema in the schema slot, handler in the handler slot).
+   Or `POST custom-plugin.json` to
+   `/v2/control-planes/{cp}/core-entities/custom-plugins`. For later upgrades use
+   [`scripts/deploy-streamed-plugin.sh`](../../scripts/deploy-streamed-plugin.sh),
+   which orders the schema upload and instance fix-ups safely.
+4. **Sync config** — services, routes and plugin config live in
+   [`deploy/streaming/kong.yaml`](../../deploy/streaming/kong.yaml):
+
+   ```bash
+   cd deploy/streaming
+   export DECK_KONNECT_TOKEN=kpat_... DECK_KONNECT_ADDR=https://us.api.konghq.com
+   deck gateway sync kong.yaml --konnect-control-plane-name <your-cp>
+   ```
+
+## Path B — Local install (self-managed Kong without Konnect)
+
+Put the two files on the node's Lua path and enable the plugin by name:
 
 ```bash
-# docker-compose (see test/offline-harness/docker-compose.yml)
-KONG_PLUGINS: bundled,skyflow-ai-data-control
-volumes:
-  - ./plugin:/kong-plugins:ro
-KONG_LUA_PACKAGE_PATH: /kong-plugins/?.lua;;
+# from a rock
+luarocks make ./plugin/kong/plugins/skyflow-ai-data-control/skyflow-ai-data-control-0.7.0-1.rockspec
+
+# or mount the source tree, as the offline harness does
+#   volumes:   ./plugin:/kong-plugins:ro
+#   KONG_LUA_PACKAGE_PATH=/kong-plugins/?.lua;;
+
+KONG_PLUGINS=bundled,skyflow-ai-data-control
 ```
 
-## Path B — Konnect Dedicated Cloud Gateways (paid, fully hosted)
-
-Konnect runs the data plane for you, so you upload **both** files to the control
-plane:
-
-1. Control plane → **Plugins → Custom Plugins → New**.
-2. Upload `schema.lua` **and** `handler.lua` from
-   [`plugin/kong/plugins/skyflow-ai-data-control/`](../../plugin/kong/plugins/skyflow-ai-data-control).
-3. Konnect validates the schema and distributes the plugin to the cloud data
-   planes automatically.
-
-> Hybrid (Path A) only needs `schema.lua` uploaded — the control plane uses it to
-> validate config, while your data plane runs the mounted `handler.lua`.
+The code is not sandboxed on this path, so `KONG_UNTRUSTED_LUA` and the 102,400-byte
+cap do not apply. [`test/offline-harness/`](../../test/offline-harness) is a working
+example (db-less Kong + mock Skyflow + mock LLM) and the quickest way to try the
+plugin with no accounts or keys.
 
 ## Configure the plugin
 
@@ -80,10 +98,13 @@ Start in observe mode, then enforce:
 ```bash
 # de-identify only: the provider should receive tokens; the client gets a normal answer
 curl -i https://<your-gateway-host>/v1/chat/completions \
+  -H "Authorization: Bearer $IDP_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"model":"gpt-4o","messages":[{"role":"user","content":"Email Jane Doe at jane@acme.com"}]}'
 ```
 
+Under the default `sts` method the caller's IdP token is required — without it the
+request is refused, which is itself a useful check that the plugin is in the path.
 Confirm the upstream/provider received `[NAME_…]` / `[EMAIL_ADDRESS_…]` instead of
 the real values. Set `dry_run: true` first to log detections without altering
 traffic, then flip to enforcing — see the rollout playbook in
