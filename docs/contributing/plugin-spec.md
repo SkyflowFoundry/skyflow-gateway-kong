@@ -34,14 +34,20 @@ implements this spec.
 
 ```
 kong/plugins/skyflow-ai-data-control/
-  handler.lua    -- PDK lifecycle orchestration (this doc §4.4)
-  schema.lua     -- configuration contract (this doc §4.3)
-  auth.lua       -- bearer-token manager (skyflow-integration §3.2)
-  client.lua     -- Detect REST client (skyflow-integration §3.3–3.5, §3.8)
-  body.lua       -- wire-format detection + span extract/replace (this doc §4.5)
-  mapping.lua    -- request-scoped token map (skyflow-integration §3.6)
-  *.rockspec     -- packaging (development)
+  schema.lua     -- configuration contract (this doc §4.3); must not require()
+  handler.lua    -- self-contained; logical sections:
+                 --   pure helpers: wire-format detection + span extract/replace (§4.5)
+                 --   auth:         bearer-token methods (skyflow-integration §3.2)
+                 --   client:       Detect REST calls (skyflow-integration §3.3–3.5, §3.8)
+                 --   mapping:      request-scoped token map (skyflow-integration §3.6)
+                 --   lifecycle:    PDK phase handlers (this doc §4.4)
+  *.rockspec     -- packaging for self-managed installs
 ```
+
+Konnect's streamed upload takes exactly one handler and one schema, so these are
+sections of `handler.lua` rather than separate modules; see
+[`architecture §2.2`](architecture.md#22-module-decomposition) for the function
+names in each.
 
 ## 4.3 Configuration schema (`schema.lua`)
 

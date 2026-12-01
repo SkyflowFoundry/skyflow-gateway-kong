@@ -61,33 +61,31 @@ calls Skyflow over a cosocket, which Kong bans in `body_filter`.
 
 ## 2.2 Module decomposition
 
-```
-kong.plugins.skyflow-ai-data-control
-├── handler.lua   Orchestration. Implements the lifecycle phases above. Holds no
-│                 business logic beyond sequencing and PDK I/O.
-├── schema.lua    Declarative configuration contract (validated by Kong core).
-├── auth.lua      Skyflow credential → bearer token. Supports api_key, static
-│                 token, and service-account JWT (RS256). Caches the token with
-│                 TTL via kong.cache; refreshes before expiry; single-flight.
-├── client.lua    Thin Skyflow Detect REST client over lua-resty-http with a
-│                 keepalive pool. One function per operation:
-│                 deidentify_text(), reidentify_text(), detokenize().
-│                 Handles timeouts, retries (idempotent ops), and error mapping.
-├── body.lua      Payload model. Detects the wire format (openai/anthropic/mcp)
-│                 from the body shape, then -- with any JSONPath additions merged
-│                 in -- extracts the list of "text spans" to de-identify and
-│                 writes processed text back into the same spans.
-└── mapping.lua   Request-scoped store of {token → original_value, entity} built
-                  during access, consumed during response. Lives only in
-                  kong.ctx.plugin for the life of one request.
-```
+The plugin is **two files**: `schema.lua` (the configuration contract, validated
+by Kong core) and a self-contained `handler.lua`. Konnect's streamed-plugin upload
+accepts exactly one handler and one schema, and the schema may not `require`
+anything, so the logical modules below are **sections of `handler.lua`**, not
+separate files. Elsewhere in these docs, names such as "auth", "client", "body"
+and "mapping" refer to these sections.
+
+| Logical module | Where in `handler.lua` | Responsibility |
+| --- | --- | --- |
+| **body** (pure) | "Pure helpers" section — `parse_path`, `collect_spans`, `detect_formats`, `effective_paths`, `reidentify_string` | Detects the wire format (OpenAI / Anthropic / MCP) from the body shape, merges any JSONPath additions, extracts the text spans to de-identify, and writes results back. No Kong or ngx dependencies. |
+| **auth** | "Skyflow auth" section — `sts_bearer`, `jwt_credential_bearer`, `bearer_token_value`, `auth_value` | Obtains a Skyflow bearer by the configured `credentials.method` (`sts`, `jwt_credential`, `bearer_token`). Minted tokens are held in a bounded **per-worker** cache (`TOKEN_CACHE`) keyed by credential and resolved `ctx`. |
+| **client** | `skyflow_post`, `classify_client_error`, `deidentify_text`, `skyflow_reidentify`, `deidentify_file` | Skyflow Detect REST calls over `resty.http` with a per-request deadline; retries 429/5xx/transport errors within the deadline, never client errors. |
+| **attachments** | "Binary attachments" section — `collect_media`, `process_media` | De-identifies base64 image/document blocks via Detect's file endpoint. |
+| **mapping** | `run_access` (`by_token`, stored as `ctx.mapping`) | Request-scoped `{token → value, entity}` built during `access` and consumed during `response`. Lives only in the request context; never shared or persisted. |
+| **orchestration** | "Lifecycle" section — `run_access`, the `access` and `response` handlers, SSE re-emission | Kong PDK I/O and phase sequencing. |
 
 ### Separation of concerns
 
-- `handler.lua` knows **Kong** (PDK), not Skyflow wire format.
-- `client.lua`/`auth.lua` know **Skyflow**, not Kong request shape.
-- `body.lua` knows **payload shape**, not Skyflow or Kong I/O.
-- This keeps each unit independently unit-testable (see [`testing`](testing.md)).
+- The **pure helpers** know payload shape only — no Skyflow, Kong or ngx I/O — and
+  are exported as `SkyflowAIDataControl._test` so they run offline under `resty`
+  ([`spec/offline/pure_algorithms_test.lua`](../../spec/offline/pure_algorithms_test.lua)).
+- The **auth** and **client** sections know Skyflow, not Kong request shape.
+- The **lifecycle** section knows Kong (PDK) and sequences the others.
+
+The sequence diagrams below use the logical module names.
 
 ## 2.3 Request path (de-identify) — sequence
 
@@ -170,7 +168,7 @@ When `reidentify.enabled = false` (de-identify only — the most common posture)
 
 | Cached item | Where | TTL / scope | Why |
 | ----------- | ----- | ----------- | --- |
-| Skyflow **bearer token** | `kong.cache` (mlcache over the shared dict; node-wide, multi-worker) | `expiry − skew` (≈55 min for 60-min tokens) | Avoid re-minting on every request; single-flight refresh under `lua-resty-lock`. |
+| Skyflow **bearer token** | Per-worker Lua table (`TOKEN_CACHE` in `handler.lua`, max 256 entries, reset wholesale when full) | until shortly before the token's `exp` | Avoid re-minting on every request. Each worker mints its own; a re-mint is cheap relative to cross-worker coordination. |
 | HTTP **keepalive** to Skyflow | `lua-resty-http` connection pool per worker | pool idle timeout | Amortize TLS handshake; bounded pool size. |
 | **Token↔value mapping** | `kong.ctx.plugin` (request-scoped, in-memory) | one request | Needed to re-identify the matching response. **Never** shared or persisted. |
 | Detect **results** | *not cached* | — | Per-request data; caching plaintext would be a leak (see [`security`](../using/security.md)). |

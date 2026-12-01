@@ -7,8 +7,11 @@ shapes, the token↔value mapping model, batching, and error handling.
 > **Source of truth.** Field names below are taken from Skyflow's published SDKs
 > (`skyflow-python`, `skyflow-go`) and Detect API. Items marked **(confirm)** are
 > tenant- or Detect-API-version-specific and must be validated against your
-> Skyflow account before GA. The plugin isolates all of this in `client.lua` /
-> `auth.lua`, so wire changes never touch the handler.
+> Skyflow account before GA. The plugin isolates all of this in the **auth** and
+> **client** sections of `handler.lua` (the handler is a single file; section
+> names in this doc such as `auth.lua`, `client.lua` and `mapping.lua` refer to
+> those logical sections — see [`architecture §2.2`](architecture.md#22-module-decomposition)),
+> so wire changes stay out of the lifecycle code.
 
 ## 3.1 Endpoints & base URL
 

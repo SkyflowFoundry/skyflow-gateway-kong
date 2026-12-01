@@ -4,6 +4,11 @@ Configuration recipes, observability, performance budgets, and rollout guidance.
 
 ## Installation
 
+On a Konnect-managed data plane, upload the plugin as a **streamed custom plugin**
+instead and do **not** add it to `KONG_PLUGINS` — see
+[deployment.md](deployment.md#path-a--streamed-custom-plugin-konnect). The steps
+below are for self-managed Kong without a Konnect control plane.
+
 ```bash
 # Into a Kong node / image
 luarocks install skyflow-ai-data-control        # or: luarocks make ./*.rockspec
