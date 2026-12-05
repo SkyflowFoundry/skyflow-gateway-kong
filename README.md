@@ -46,6 +46,7 @@ flowchart LR
 - [Quickstart](#quickstart) — offline in one command, or on your own gateway in four steps
 - [What it does](#what-it-does)
 - [Authentication](#authentication) — `sts` / `jwt_credential` / `bearer_token`, and how `ctx` is derived
+- [Two ways to connect Skyflow to Kong](#two-ways-to-connect-skyflow-to-kong) — this plugin vs. Skyflow behind AI Gateway 2.x's `ai-sanitizer`
 - [Why Skyflow (vs. Kong's built-in AI Sanitizer)](#why-skyflow-vs-kongs-built-in-ai-sanitizer)
 - [Architecture](#architecture) — the nested-proxy pattern and why it is required
 - [Getting started](#getting-started) — prerequisites, offline harness, installing on Konnect
@@ -208,6 +209,29 @@ identity, so `ctx` describes the **gateway**, never the person — per-user vaul
 policy requires `sts`. And the failure this design prevents is the quiet one: a
 policy keyed on `$ctx.purpose` that reads as configured and never fires because
 nothing populates `purpose`.
+
+## Two ways to connect Skyflow to Kong
+
+Skyflow supports two integrations with Kong. They protect the same data in the
+same place, but plug in differently and have different coverage today.
+
+| | **This repo**: Skyflow AI Data Control plugin | **Skyflow behind AI Gateway 2.x `ai-sanitizer`** |
+| --- | --- | --- |
+| Kong product | Kong Gateway 3.15+ (Konnect hybrid or Dedicated Cloud), with `ai-proxy` | Kong AI Gateway 2.x (tested on `kong/kong-ai-gateway:2.1.0`) |
+| How it plugs in | Custom Lua plugin, streamed from the control plane | No custom plugin: Kong's built-in `ai-sanitizer` policy calls a small Skyflow service |
+| What is scanned | User, system and assistant messages, tool calls, MCP arguments | User messages only. Kong does not send other roles to the sanitizer |
+| Images and documents | De-identified | Not handled (Kong sends message text only) |
+| Restoring real values | Skyflow re-identify, governed by vault policy | Kong swaps tokens back locally; who sees values is set by route and ACL |
+| Skyflow credential | `sts` (caller's own identity), `jwt_credential` or `bearer_token` | Service account or bearer held by the service |
+| Streaming while restoring | Response is buffered | Kong forces `stream: false` |
+| Fails closed | Yes | Yes (`stop_on_error: true`) |
+| Main operational cost | Data-plane sandbox settings, upload size cap, two-route `ai-proxy` layout | One extra service to run; it cannot be authenticated by Kong, so keep it on a private network |
+
+Choose this plugin when you run Kong Gateway with `ai-proxy`, need system
+prompts, tool calls and attachments covered, or want re-identification decided
+by vault policy. Choose the `ai-sanitizer` integration when you run Kong AI
+Gateway 2.x and prefer no custom plugin code on the gateway. It is available from
+Skyflow on request.
 
 ## Why Skyflow (vs. Kong's built-in AI Sanitizer)
 
